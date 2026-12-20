@@ -22,15 +22,20 @@ python3 --version              # 推荐 Python 3.12（与 87 服务器一致）
 
 ### 方式 A（推荐）：使用 `uv` 从锁文件一键重建
 
+> **关于 `SkyRL` 与 `SkyRL-ecdaa946` 的说明**：`PI-OPSD-api/pyproject.toml` 和 `uv.lock` 引用的是同级目录 `../SkyRL-ecdaa946`。本仓库已在根目录内置修改版 `SkyRL/`（含 Step 150/200 轻量 HF 导出与零内存 JSONL 日志）并自带相对软链接 **`SkyRL-ecdaa946 -> SkyRL`**。**请勿重新 `git clone` 上游 `SkyRL`，也不要跑上游 `scripts/setup/setup_train_env.sh`**（否则会覆盖或拒认本地改动）。
+
 ```bash
 cd tau2-4bi-h20-experiments
+
+# 确认软链接存在（若通过不支持软链接的方式解压，执行一次即可补建）
+[ -e SkyRL-ecdaa946 ] || ln -sfn SkyRL SkyRL-ecdaa946
 
 # 若未安装 uv，先安装：
 pip install -U uv
 
-# 在 PI-OPSD-api 下创建 .venv 并安装 tau2 全部依赖（PyTorch 2.11 + vLLM + Ray + SkyRL + tau2）
+# 在 PI-OPSD-api 下创建 .venv 并安装 FSDP + tau2 全部依赖（PyTorch 2.11 + vLLM + Ray + 本地 SkyRL + tau2）
 cd PI-OPSD-api
-uv sync --frozen --extra tau2
+uv sync --frozen --python 3.12 --extra fsdp --extra tau2
 cd ..
 
 # 记录你的 Python 路径（下一步填进 config.env 的 OPSD_PYTHON）

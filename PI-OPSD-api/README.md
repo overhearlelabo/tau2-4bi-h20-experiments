@@ -26,12 +26,12 @@ We build **16 PIs** (four trajectory formats and three hint formats from GLM-5.2
 
 ## 🚀 Quick start
 
-The code runs on [SkyRL](https://github.com/NovaSky-AI/SkyRL), installed unmodified from a pinned checkout next to this repository.
+> **本仓库说明（H20 4B 8 组实验套件）**：完整环境安装、4B 模型下载与 8 组启动指南请直接看仓库根目录的 [`README.md`](../README.md) 和 [`docs/01_ENV_AND_4B_MODEL_SETUP.md`](../docs/01_ENV_AND_4B_MODEL_SETUP.md)。本仓库已在根目录内置 `SkyRL/` 并通过软链接 `SkyRL-ecdaa946 -> SkyRL` 对齐 `pyproject.toml` / `uv.lock`，**无需**再手动 `git clone NovaSky-AI/SkyRL`。
 
 ```bash
-git clone https://github.com/zkjzou/PI-OPSD.git && cd PI-OPSD
-git clone https://github.com/NovaSky-AI/SkyRL ../SkyRL-ecdaa946 && git -C ../SkyRL-ecdaa946 checkout ecdaa946
-uv sync --frozen --python 3.12 --extra fsdp --extra dev     # 30B: --extra megatron; τ²: add --extra tau2
+# 在仓库根目录下确认软链接后，进入 PI-OPSD-api 直接用 uv 同步 FSDP + tau2 环境：
+cd PI-OPSD-api
+uv sync --frozen --python 3.12 --extra fsdp --extra tau2
 source .venv/bin/activate
 ```
 
