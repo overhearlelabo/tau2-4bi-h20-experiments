@@ -1,0 +1,24 @@
+# Local secrets & user configs (NEVER commit API keys!)
+h20_scripts/config.env
+*.env.local
+.env
+
+# Runtime outputs, checkpoints, logs, downloaded model weights
+runs/
+models/
+outputs/
+*.tar.gz
+*.safetensors
+*.bin
+*.pt
+*.pth
+
+# Python & OS artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+.DS_Store
+._*
