@@ -307,7 +307,8 @@ if [ "${OPSD:-0}" = "1" ]; then
            "beta=${OPSD_SLS_BETA_START:-0.08}->${OPSD_SLS_BETA_END:-0.015}" \
            "anneal=[${OPSD_SLS_ANNEAL_START_STEP:-0},${OPSD_SLS_ANNEAL_END_STEP:-150}]" \
            "dual_eta=${OPSD_SLS_DUAL_ETA_START:-0.6}->${OPSD_SLS_DUAL_ETA_END:-0.1}" \
-           "dual_clip=${OPSD_SLS_DUAL_CLIP:-0.25}"
+           "dual_clip=${OPSD_SLS_DUAL_CLIP:-0.25}" \
+           "softclip_tau=${OPSD_SLS_SOFTCLIP_TAU:-2.0}"
     fi
     if [ "$_opsd_rlsd" = "1" ]; then
       echo "[opsd] RLSD MODE: A_hat = A_GRPO * ((1-lam)+lam*clip((P_T/P_S)^sign(A),1-eps,1+eps))" \

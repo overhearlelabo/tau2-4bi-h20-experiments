@@ -44,14 +44,14 @@ bash h20_scripts/run_arm.sh G3 --gpus 0,1,2,3 --port 24889
 | **G3** | 机2 · `0,1,2,3` · `24889` | **单调步数退火（现行主方法）** | `OPSD_SLS_MODE=monotone`, `beta: 0.08 → 0.015 (0→150)` | `bash h20_scripts/run_arm.sh G3 --gpus 0,1,2,3 --port 24889` |
 | **G4** | 机2 · `4,5,6,7` · `24890` | **失败导向退火融合（防倒退创新版）** | `OPSD_SLS_MODE=monotone_fail_only`, 仅 $R_i=0$ 加 OPSD、$R_i=1$ 纯 GRPO | `bash h20_scripts/run_arm.sh G4 --gpus 4,5,6,7 --port 24890` |
 
-### 第二轮（4 组同时开跑，完成全部 8 组创新与消融）
+### 第二轮（4 组完全独立的创新机制赛马，与第一轮无依赖）
 
 | 组别 | 机器 / GPU / 端口 | 核心方法 | 关键参数 | 启动命令 |
 |---|---|---|---|---|
-| **G5** | 机1 · `0,1,2,3` · `24889` | **状态分流双机制（理论完整创新版）** | `OPSD_SLS_MODE=state_routed_dual`（全败加性 OPSD + 分化保号乘性调制 + 全胜屏蔽） | `bash h20_scripts/run_arm.sh G5 --gpus 0,1,2,3 --port 24889` |
-| **G6** | 机1 · `4,5,6,7` · `24890` | **信任域动态教师升级** | `OPSD_TEACHER=trust-region, ALPHA=0.01`（默认叠加在 G4，可 `--mode monotone`） | `bash h20_scripts/run_arm.sh G6 --gpus 4,5,6,7 --port 24890` |
-| **G7** | 机2 · `0,1,2,3` · `24889` | **去退火消融** | 固定 $\beta \equiv 0.08$（`ANNEAL_END=0`，量化退火净增益） | `bash h20_scripts/run_arm.sh G7 --gpus 0,1,2,3 --port 24889` |
-| **G8** | 机2 · `4,5,6,7` · `24890` | **退火归零冲刺** | `beta: 0.15 → 0.0 (0→140)`，后 60 步纯 GRPO 冲刺上限 | `bash h20_scripts/run_arm.sh G8 --gpus 4,5,6,7 --port 24890` |
+| **G5** | 机1 · `0,1,2,3` · `24889` | **状态分流双机制（机制级分流创新）** | `OPSD_SLS_MODE=state_routed_dual`（全败加性 OPSD + 分化保号乘性信用重分配 + 全胜屏蔽） | `bash h20_scripts/run_arm.sh G5 --gpus 0,1,2,3 --port 24889` |
+| **G6** | 机1 · `4,5,6,7` · `24890` | **Token 级符号对齐门控（词元级冲突过滤创新）** | `OPSD_SLS_MODE=sign_aligned_gate`, `beta: 0.10 → 0.02 (0→150)`（仅保留与 $A^{\text{GRPO}}$ 同向的教师 token） | `bash h20_scripts/run_arm.sh G6 --gpus 4,5,6,7 --port 24890` |
+| **G7** | 机2 · `0,1,2,3` · `24889` | **失败导向 + 信任域动态教师（教师演化创新）** | `OPSD_SLS_MODE=monotone_fail_only` + `OPSD_TEACHER=trust-region, ALPHA=0.01`（零额外显存） | `bash h20_scripts/run_arm.sh G7 --gpus 0,1,2,3 --port 24889` |
+| **G8** | 机2 · `4,5,6,7` · `24890` | **光滑 Tanh 软截断 + RMS 尺度对齐（数值校准创新）** | `OPSD_SLS_MODE=softclip_calibrated`, `tau=2.0`, `beta: 0.15 → 0.03 (0→150)`（消除 `max=20` 尖峰并自动同量级校准） | `bash h20_scripts/run_arm.sh G8 --gpus 4,5,6,7 --port 24890` |
 
 > **500 万 TPM 错峰提示**：4 组同时跑时，每组启动时间请相互错开 **5–10 分钟**，且 `config.env` 保持 `MAX_CONCURRENCY=40`。
 

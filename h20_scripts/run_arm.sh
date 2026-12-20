@@ -12,17 +12,16 @@ set -euo pipefail
 #   bash h20_scripts/run_arm.sh G3 --gpus 0,1,2,3 --port 24889
 #   bash h20_scripts/run_arm.sh G4 --gpus 4,5,6,7 --port 24890
 #
-#   # 第二轮（全部 4B 完整 8 组消融与创新对照）
-#   bash h20_scripts/run_arm.sh G5 --gpus 0,1,2,3 --port 24889
-#   bash h20_scripts/run_arm.sh G6 --gpus 4,5,6,7 --port 24890               # 默认叠加在 G4 上，可用 --mode monotone 切换
-#   bash h20_scripts/run_arm.sh G7 --gpus 0,1,2,3 --port 24889               # 去退火消融（固定 beta=0.08）
-#   bash h20_scripts/run_arm.sh G8 --gpus 4,5,6,7 --port 24890               # 退火归零冲刺（0.15 -> 0.0, t1=140）
+#   # 第二轮（4 组完全独立的创新机制赛马，无需等待第一轮结果）
+#   bash h20_scripts/run_arm.sh G5 --gpus 0,1,2,3 --port 24889               # 状态分流双机制（全败加性 + 分化保号乘性）
+#   bash h20_scripts/run_arm.sh G6 --gpus 4,5,6,7 --port 24890               # Token 级符号对齐门控（逐词元过滤反向冲突）
+#   bash h20_scripts/run_arm.sh G7 --gpus 0,1,2,3 --port 24889               # 失败导向 + 信任域锚定动态教师（零额外显存）
+#   bash h20_scripts/run_arm.sh G8 --gpus 4,5,6,7 --port 24890               # 光滑 Tanh 软截断 + RMS 尺度对齐融合
 #
 # 常用可选参数：
 #   --gpus 0,1,2,3        指定 4 张 GPU（同一台 8 卡机器跑 2 组时分设 0,1,2,3 和 4,5,6,7）
 #   --port 24889          指定本地 vLLM HTTP 端口（同机双任务必须不同！推荐 24889 / 24890）
 #   --resume              从该组最新 5-step checkpoint 自动续训（RESUME_MODE=latest）
-#   --mode <sls_mode>     仅对 G6/G7/G8 生效，覆盖底层模式（monotone | monotone_fail_only | state_routed_dual）
 #   --run-name <name>     自定义 RUN_NAME
 #   DRY_RUN=1             仅打印完整解析后的启动命令与环境变量，不真正占卡
 # ==============================================================================
@@ -171,14 +170,27 @@ case "$GROUP_ID" in
         )
         ;;
     G6)
-        # G6: 信任域锚定动态教师（零额外显存缓解后 100 步旧教师滞后）
-        _M="${OVERRIDE_MODE:-monotone_fail_only}"
+        # G6: Token 级符号对齐门控（分化组内仅保留与 A_GRPO 同号的教师 token 信号，反向冲突直接归零）
         ARM_ID="tau2/sls/4bi/glm_aot"
-        DEFAULT_RUN_NAME="h20_G6_trust_region_${_M}_4bi_200s"
+        DEFAULT_RUN_NAME="h20_G6_sign_aligned_gate_4bi_200s"
         ZERO_VARIANCE_FILTER="false"
         EXTRA_HYDRA_GROUP="trainer.algorithm.dynamic_sampling.type=filter"
         EXTRA_CLI+=(
-            "OPSD_SLS_MODE=$_M"
+            "OPSD_SLS_MODE=sign_aligned_gate"
+            "OPSD_SLS_BETA_START=0.10"
+            "OPSD_SLS_BETA_END=0.02"
+            "OPSD_SLS_ANNEAL_START_STEP=0"
+            "OPSD_SLS_ANNEAL_END_STEP=150"
+        )
+        ;;
+    G7)
+        # G7: 失败导向不对称退火 + 信任域锚定动态教师（输出空间 99% theta_0 + 1% theta，零额外显存）
+        ARM_ID="tau2/sls/4bi/glm_aot"
+        DEFAULT_RUN_NAME="h20_G7_fail_only_trust_region_4bi_200s"
+        ZERO_VARIANCE_FILTER="false"
+        EXTRA_HYDRA_GROUP="trainer.algorithm.dynamic_sampling.type=filter"
+        EXTRA_CLI+=(
+            "OPSD_SLS_MODE=monotone_fail_only"
             "OPSD_SLS_BETA_START=0.08"
             "OPSD_SLS_BETA_END=0.015"
             "OPSD_SLS_ANNEAL_START_STEP=0"
@@ -187,34 +199,19 @@ case "$GROUP_ID" in
             "OPSD_TEACHER_ALPHA=0.01"
         )
         ;;
-    G7)
-        # G7: 消融（去掉退火，固定 beta=0.08）
-        _M="${OVERRIDE_MODE:-monotone}"
-        ARM_ID="tau2/sls/4bi/glm_aot"
-        DEFAULT_RUN_NAME="h20_G7_no_anneal_${_M}_4bi_200s"
-        ZERO_VARIANCE_FILTER="false"
-        EXTRA_HYDRA_GROUP="trainer.algorithm.dynamic_sampling.type=filter"
-        EXTRA_CLI+=(
-            "OPSD_SLS_MODE=$_M"
-            "OPSD_SLS_BETA_START=0.08"
-            "OPSD_SLS_BETA_END=0.08"
-            "OPSD_SLS_ANNEAL_START_STEP=0"
-            "OPSD_SLS_ANNEAL_END_STEP=0"
-        )
-        ;;
     G8)
-        # G8: 退火归零冲刺（高初值 0.15 -> 第 140 步归零 0.0，后 60 步纯 GRPO 冲刺上限）
-        _M="${OVERRIDE_MODE:-monotone_fail_only}"
+        # G8: 光滑 Tanh 软截断 + Batch RMS 尺度对齐融合（消除 max=20.0 重尾尖峰并与 |A_GRPO| 同量级校准）
         ARM_ID="tau2/sls/4bi/glm_aot"
-        DEFAULT_RUN_NAME="h20_G8_zero_anneal_${_M}_4bi_200s"
+        DEFAULT_RUN_NAME="h20_G8_softclip_rms_calibrated_4bi_200s"
         ZERO_VARIANCE_FILTER="false"
         EXTRA_HYDRA_GROUP="trainer.algorithm.dynamic_sampling.type=filter"
         EXTRA_CLI+=(
-            "OPSD_SLS_MODE=$_M"
+            "OPSD_SLS_MODE=softclip_calibrated"
             "OPSD_SLS_BETA_START=0.15"
-            "OPSD_SLS_BETA_END=0.0"
+            "OPSD_SLS_BETA_END=0.03"
             "OPSD_SLS_ANNEAL_START_STEP=0"
-            "OPSD_SLS_ANNEAL_END_STEP=140"
+            "OPSD_SLS_ANNEAL_END_STEP=150"
+            "OPSD_SLS_SOFTCLIP_TAU=2.0"
         )
         ;;
     *)
@@ -270,7 +267,7 @@ export OPSD_PREFLIGHT_MIN_FREE_GB="${OPSD_PREFLIGHT_MIN_FREE_GB:-120}"
 unset VLLM_API_KEY WANDB_API_KEY RESUME_PATH TAU2_API_BUDGET_CNY TAU2_API_BUDGET_DIR TAU2_API_BUDGET_INITIAL_CNY
 unset TAU2_LOCAL_USER_BASE_URL TAU2_LOCAL_USER_MODEL TAU2_LOCAL_SIM_API_KEY
 unset OPSD_SLS_MODE OPSD_SLS_BETA_START OPSD_SLS_BETA_END OPSD_SLS_ANNEAL_START_STEP OPSD_SLS_ANNEAL_END_STEP
-unset OPSD_SLS_DUAL_ETA_START OPSD_SLS_DUAL_ETA_END OPSD_SLS_DUAL_CLIP OPSD_TEACHER OPSD_TEACHER_ALPHA
+unset OPSD_SLS_DUAL_ETA_START OPSD_SLS_DUAL_ETA_END OPSD_SLS_DUAL_CLIP OPSD_SLS_SOFTCLIP_TAU OPSD_TEACHER OPSD_TEACHER_ALPHA
 
 if [[ "${DRY_RUN:-0}" != "1" ]]; then
     if [[ -z "${OPENAI_API_KEY:-}" || "$OPENAI_API_KEY" == "sk-replace-with-your-real-key" ]]; then

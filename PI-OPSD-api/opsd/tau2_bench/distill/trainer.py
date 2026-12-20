@@ -105,8 +105,15 @@ class Tau2OPSDTrainer(SelfDistillationTrainer):
         successes = [m["success"] for m in metrics]
         raw_rewards = [m["raw_reward"] for m in metrics]
         sls_mode = os.environ.get("OPSD_SLS_MODE", "legacy").strip().lower()
+        self._sls_active_mode = sls_mode
         self._sls_dual_gammas = None
-        if sls_mode in ("monotone", "monotone_fail_only", "state_routed_dual"):
+        if sls_mode in (
+            "monotone",
+            "monotone_fail_only",
+            "state_routed_dual",
+            "sign_aligned_gate",
+            "softclip_calibrated",
+        ):
             step = int(getattr(self, "global_step", 0) or 0)
             start_step = int(os.environ.get("OPSD_SLS_ANNEAL_START_STEP", "0"))
             end_step = int(os.environ.get("OPSD_SLS_ANNEAL_END_STEP", "150"))
@@ -118,7 +125,7 @@ class Tau2OPSDTrainer(SelfDistillationTrainer):
                 end_step=end_step,
             )
             self.all_metrics["sls/beta"] = beta
-            if sls_mode == "monotone":
+            if sls_mode in ("monotone", "sign_aligned_gate", "softclip_calibrated"):
                 weights = monotone_binary_task_weights(uids, successes, raw_rewards, beta=beta)
             elif sls_mode == "monotone_fail_only":
                 weights = monotone_fail_only_task_weights(uids, successes, raw_rewards, beta=beta)

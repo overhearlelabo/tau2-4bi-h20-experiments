@@ -81,6 +81,41 @@ def test_monotone_unchanged():
     assert weights[2] is None and weights[3] is None
 
 
+def test_sign_aligned_gate_and_softclip_math():
+    # Pure Python numerical check of G6 (sign_aligned_gate) & G8 (softclip_calibrated)
+    a_grpo = [0.0, 0.0, 1.0, 1.0, -1.0, -1.0]
+    a_sdpo = [5.0, -5.0, 2.0, -20.0, -3.0, 10.0]
+    lam = 0.9
+
+    # G6: token-level sign gate — all-fail passes, mixed only keeps a_grpo * a_sdpo >= 0
+    g6_mixed = []
+    for g, s in zip(a_grpo, a_sdpo):
+        aligned = (g == 0.0) or (g * s >= 0.0)
+        eff_s = s if aligned else 0.0
+        val = lam * g + (1.0 - lam) * eff_s
+        g6_mixed.append(val)
+        if g != 0.0:
+            assert (val > 0) == (g > 0), f"G6 flipped sign: g={g}, s={s}, val={val}"
+    # Winning token with teacher spike -20.0 must be gated off -> pure lam * g = 0.9
+    assert math.isclose(g6_mixed[3], 0.9)
+    # Failing token with teacher disagreement +10.0 must be gated off -> pure lam * g = -0.9
+    assert math.isclose(g6_mixed[5], -0.9)
+    # All-fail tokens retain teacher direction
+    assert math.isclose(g6_mixed[0], 0.5) and math.isclose(g6_mixed[1], -0.5)
+
+    # G8: tanh softclip + bounded RMS calibration
+    tau = 2.0
+    soft_sd = [tau * math.tanh(s / tau) for s in a_sdpo]
+    assert max(abs(x) for x in soft_sd) <= tau
+    rms_sd = math.sqrt(sum(x * x for x in soft_sd) / len(soft_sd) + 1e-8)
+    mixed_g = [g for g in a_grpo if g != 0.0]
+    rms_grpo = math.sqrt(sum(g * g for g in mixed_g) / len(mixed_g) + 1e-8)
+    scale = min(4.0, max(0.25, rms_grpo / max(rms_sd, 1e-6)))
+    cal_sd = [x * scale for x in soft_sd]
+    rms_cal = math.sqrt(sum(x * x for x in cal_sd) / len(cal_sd))
+    assert math.isclose(rms_cal, rms_grpo, rel_tol=1e-3)
+
+
 def test_verify_exported_tau2_checkout():
     from opsd.tau2_bench.source import verify_checkout
 
@@ -95,5 +130,6 @@ if __name__ == "__main__":
     test_group_state_summary()
     test_annealed_beta_endpoints_and_fixed()
     test_monotone_unchanged()
+    test_sign_aligned_gate_and_softclip_math()
     test_verify_exported_tau2_checkout()
-    print("[PASS] All H20 SLS mode and tau2-checkout unit tests passed!")
+    print("[PASS] All H20 SLS mode (G3-G8) and tau2-checkout unit tests passed!")

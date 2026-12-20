@@ -802,9 +802,49 @@ class SelfDistillationTrainer(OPSDRayPPOTrainer):
             if lam.shape[0] != a_grpo.shape[0]:
                 raise RuntimeError("SLS weights do not match the current training batch")
         active = (response_mask.bool() & loss_mask.bool()) if sls_on else response_mask.bool()
+        sls_mode = getattr(self, "_sls_active_mode", os.environ.get("OPSD_SLS_MODE", "legacy").strip().lower()) if sls_on else ""
         dual_gammas = getattr(self, "_sls_dual_gammas", None) if sls_on else None
+
+        # Effective teacher advantage tensor (may be sign-gated in G6 or soft-clipped & RMS-calibrated in G8)
+        eff_a_sdpo = a_sdpo
+        if sls_on and sls_mode == "sign_aligned_gate":
+            # G6: Token-level sign-aligned gate.
+            # All-fail tokens (a_grpo == 0) always pass; mixed tokens pass ONLY when a_grpo * a_sdpo >= 0.
+            aligned = (a_grpo == 0) | ((a_grpo * a_sdpo) >= 0)
+            eff_a_sdpo = a_sdpo * aligned.to(a_sdpo.dtype)
+            mixed_tok = active & (a_grpo != 0)
+            n_mix = int(mixed_tok.sum().item())
+            keep_frac = float(aligned[mixed_tok].float().mean().item()) if n_mix else 1.0
+            self.all_metrics["sls/sign_aligned_keep_frac"] = keep_frac
+            self.all_metrics["sls/sign_aligned_drop_frac"] = 1.0 - keep_frac
+        elif sls_on and sls_mode == "softclip_calibrated":
+            # G8: Smooth bounded tanh soft-clip + batch RMS alignment to |A_GRPO|.
+            tau = float(os.environ.get("OPSD_SLS_SOFTCLIP_TAU", "2.0") or 2.0)
+            if tau <= 0.0:
+                raise ValueError(f"OPSD_SLS_SOFTCLIP_TAU must be positive, got {tau}")
+            soft_sd = tau * torch.tanh(a_sdpo / tau)
+            lm_b = loss_mask.bool()
+            rms_sd = (
+                torch.sqrt((soft_sd[lm_b] ** 2).mean() + 1e-8).item()
+                if lm_b.any() else 1.0
+            )
+            mixed_tok = active & (a_grpo != 0)
+            rms_grpo = (
+                torch.sqrt((a_grpo[mixed_tok] ** 2).mean() + 1e-8).item()
+                if mixed_tok.any() else 1.0
+            )
+            rms_scale = min(4.0, max(0.25, rms_grpo / max(rms_sd, 1e-6)))
+            eff_a_sdpo = soft_sd * rms_scale
+            self.all_metrics["sls/softclip_tau"] = tau
+            self.all_metrics["sls/rms_sd_raw"] = rms_sd
+            self.all_metrics["sls/rms_grpo"] = rms_grpo
+            self.all_metrics["sls/rms_scale"] = rms_scale
+            self.all_metrics["sls/a_sdpo_cal_max_abs"] = (
+                eff_a_sdpo[lm_b].abs().max().item() if lm_b.any() else 0.0
+            )
+
         grpo_term = lam * a_grpo
-        sdpo_term = (1.0 - lam) * a_sdpo
+        sdpo_term = (1.0 - lam) * eff_a_sdpo
         additive_mixed = (grpo_term + sdpo_term) * active
 
         if dual_gammas is not None:
