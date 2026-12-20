@@ -56,6 +56,7 @@ from opsd.trainer.mix_schedule import mix_lambda_configured
 from opsd.trainer.rlsd import rlsd_enabled
 from opsd.trainer.token_advantage import token_adv_enabled
 from opsd.trainer.sls_mix import (
+    all_fail_mask,
     annealed_beta,
     binary_task_weights,
     monotone_binary_task_weights,
@@ -150,6 +151,7 @@ class Tau2OPSDTrainer(SelfDistillationTrainer):
                  for mask, weight in zip(generator_output["loss_masks"], weights, strict=True)]
         generator_output["loss_masks"] = masks
         self._sls_weights = [0.0 if w is None else w for w in weights]
+        self._sls_is_all_fail = all_fail_mask(uids, successes)
         self.all_metrics.update(summarize_binary_group_states(uids, successes))
         self.all_metrics["sls/saturated_fraction"] = weights.count(None) / len(weights)
         self.all_metrics["sls/mean_lambda"] = sum(self._sls_weights) / len(weights)

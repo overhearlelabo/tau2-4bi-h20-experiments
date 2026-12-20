@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from opsd.trainer.sls_mix import (
+    all_fail_mask,
     annealed_beta,
     monotone_binary_task_weights,
     monotone_fail_only_task_weights,
@@ -116,6 +117,18 @@ def test_sign_aligned_gate_and_softclip_math():
     assert math.isclose(rms_cal, rms_grpo, rel_tol=1e-3)
 
 
+def test_all_fail_mask_prevents_overlong_leak():
+    uids = ["f", "f", "m", "m", "w", "w"]
+    succ = [0, 0, 1, 0, 1, 1]
+    af = all_fail_mask(uids, succ)
+    assert af == [True, True, False, False, False, False]
+    # Simulate an overlong-penalized all-fail group producing non-zero spurious a_grpo (+0.3, -0.3)
+    raw_a_grpo = [0.3, -0.3, 1.0, -1.0, 0.0, 0.0]
+    eff_a_grpo = [0.0 if flag else g for flag, g in zip(af, raw_a_grpo)]
+    assert eff_a_grpo[:2] == [0.0, 0.0]
+    assert eff_a_grpo[2:4] == [1.0, -1.0]
+
+
 def test_verify_exported_tau2_checkout():
     from opsd.tau2_bench.source import verify_checkout
 
@@ -131,5 +144,6 @@ if __name__ == "__main__":
     test_annealed_beta_endpoints_and_fixed()
     test_monotone_unchanged()
     test_sign_aligned_gate_and_softclip_math()
+    test_all_fail_mask_prevents_overlong_leak()
     test_verify_exported_tau2_checkout()
     print("[PASS] All H20 SLS mode (G3-G8) and tau2-checkout unit tests passed!")

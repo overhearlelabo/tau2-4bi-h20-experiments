@@ -150,6 +150,19 @@ def state_routed_dual_params(uids, successes, rewards, *, beta: float, eta: floa
     return weights, dual_gammas
 
 
+def all_fail_mask(uids, successes):
+    """Return per-trajectory bool indicating whether the trajectory belongs to an all-fail group (p_g == 0)."""
+    groups = defaultdict(list)
+    for i, uid in enumerate(uids):
+        groups[uid].append(i)
+    mask = [False] * len(uids)
+    for indices in groups.values():
+        if all(successes[i] == 0 for i in indices):
+            for i in indices:
+                mask[i] = True
+    return mask
+
+
 def summarize_binary_group_states(uids, successes):
     """Return group-level state fractions (all_fail, mixed, all_win) and mean pass rate."""
     groups = defaultdict(list)

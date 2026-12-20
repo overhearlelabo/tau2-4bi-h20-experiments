@@ -805,14 +805,31 @@ class SelfDistillationTrainer(OPSDRayPPOTrainer):
         sls_mode = getattr(self, "_sls_active_mode", os.environ.get("OPSD_SLS_MODE", "legacy").strip().lower()) if sls_on else ""
         dual_gammas = getattr(self, "_sls_dual_gammas", None) if sls_on else None
 
+        # Explicit all-fail group mask (p_g == 0 from raw binary success BEFORE soft overlong shaping).
+        # Prevents a rare >20k-token length penalty inside an all-fail group from creating spurious
+        # positive A_GRPO on shorter failed rollouts or misclassifying all-fail groups in G6/G8.
+        raw_all_fail = getattr(self, "_sls_is_all_fail", None) if sls_on else None
+        if raw_all_fail is not None:
+            is_all_fail = torch.tensor(raw_all_fail, dtype=torch.bool, device=a_grpo.device).unsqueeze(1)
+            if is_all_fail.shape[0] != a_grpo.shape[0]:
+                raise RuntimeError("SLS all-fail mask does not match the current training batch")
+        else:
+            is_all_fail = torch.zeros((a_grpo.shape[0], 1), dtype=torch.bool, device=a_grpo.device)
+
+        eff_a_grpo = (
+            torch.where(is_all_fail, torch.zeros_like(a_grpo), a_grpo)
+            if (sls_on and sls_mode != "legacy")
+            else a_grpo
+        )
+
         # Effective teacher advantage tensor (may be sign-gated in G6 or soft-clipped & RMS-calibrated in G8)
         eff_a_sdpo = a_sdpo
         if sls_on and sls_mode == "sign_aligned_gate":
             # G6: Token-level sign-aligned gate.
-            # All-fail tokens (a_grpo == 0) always pass; mixed tokens pass ONLY when a_grpo * a_sdpo >= 0.
-            aligned = (a_grpo == 0) | ((a_grpo * a_sdpo) >= 0)
+            # All-fail groups always pass; mixed tokens pass ONLY when eff_a_grpo * a_sdpo >= 0.
+            aligned = is_all_fail | (eff_a_grpo == 0) | ((eff_a_grpo * a_sdpo) >= 0)
             eff_a_sdpo = a_sdpo * aligned.to(a_sdpo.dtype)
-            mixed_tok = active & (a_grpo != 0)
+            mixed_tok = active & (~is_all_fail) & (eff_a_grpo != 0)
             n_mix = int(mixed_tok.sum().item())
             keep_frac = float(aligned[mixed_tok].float().mean().item()) if n_mix else 1.0
             self.all_metrics["sls/sign_aligned_keep_frac"] = keep_frac
@@ -828,9 +845,9 @@ class SelfDistillationTrainer(OPSDRayPPOTrainer):
                 torch.sqrt((soft_sd[lm_b] ** 2).mean() + 1e-8).item()
                 if lm_b.any() else 1.0
             )
-            mixed_tok = active & (a_grpo != 0)
+            mixed_tok = active & (~is_all_fail) & (eff_a_grpo != 0)
             rms_grpo = (
-                torch.sqrt((a_grpo[mixed_tok] ** 2).mean() + 1e-8).item()
+                torch.sqrt((eff_a_grpo[mixed_tok] ** 2).mean() + 1e-8).item()
                 if mixed_tok.any() else 1.0
             )
             rms_scale = min(4.0, max(0.25, rms_grpo / max(rms_sd, 1e-6)))
@@ -843,7 +860,7 @@ class SelfDistillationTrainer(OPSDRayPPOTrainer):
                 eff_a_sdpo[lm_b].abs().max().item() if lm_b.any() else 0.0
             )
 
-        grpo_term = lam * a_grpo
+        grpo_term = lam * eff_a_grpo
         sdpo_term = (1.0 - lam) * eff_a_sdpo
         additive_mixed = (grpo_term + sdpo_term) * active
 
@@ -859,11 +876,11 @@ class SelfDistillationTrainer(OPSDRayPPOTrainer):
                 student_lp, teacher_lp, loss_mask, kl_clamp=self.KL_CLAMP, token_clip=0.0
             )
             delta = -raw_kl
-            raw_ratio = torch.exp(torch.sign(a_grpo) * delta)
+            raw_ratio = torch.exp(torch.sign(eff_a_grpo) * delta)
             low, high = 1.0 - eps_w, 1.0 + eps_w
             clipped_ratio = raw_ratio.clamp(low, high)
             factor = (1.0 - gamma) + gamma * clipped_ratio
-            mixed_dual = (a_grpo * factor) * active
+            mixed_dual = (eff_a_grpo * factor) * active
             use_dual = gamma > 0
             mixed = torch.where(use_dual, mixed_dual, additive_mixed)
             # Dual diagnostics on mixed-group active tokens
@@ -879,7 +896,7 @@ class SelfDistillationTrainer(OPSDRayPPOTrainer):
                 int((raw_ratio > high)[dual_mask].sum().item()) / n_dual if n_dual else 0.0
             )
             self.all_metrics["sls/mixed_sign_preserved"] = (
-                float((torch.sign(mixed[dual_mask]) == torch.sign(a_grpo[dual_mask])).float().mean().item())
+                float((torch.sign(mixed[dual_mask]) == torch.sign(eff_a_grpo[dual_mask])).float().mean().item())
                 if n_dual else 1.0
             )
         else:
@@ -895,7 +912,7 @@ class SelfDistillationTrainer(OPSDRayPPOTrainer):
         rm = active
         lm = loss_mask.bool()
         _m = lambda t, m: (t[m].abs().mean().item() if m.any() else 0.0)  # noqa: E731
-        g_abs, s_abs = _m(a_grpo, rm), _m(a_sdpo, lm)
+        g_abs, s_abs = _m(eff_a_grpo, rm), _m(a_sdpo, lm)
         self.all_metrics["mix/lambda"] = lam[lm.any(dim=-1)].mean().item() if sls_on else lam
         self.all_metrics["mix/a_grpo_abs"] = g_abs
         self.all_metrics["mix/a_sdpo_abs"] = s_abs
@@ -909,18 +926,18 @@ class SelfDistillationTrainer(OPSDRayPPOTrainer):
         self.all_metrics["mix/advantage_abs"] = _m(mixed, rm)
         # Raw sign disagreement between GRPO and teacher log-ratio on all loss tokens.
         self.all_metrics["mix/sign_disagree_frac"] = (
-            ((a_grpo * a_sdpo) < 0)[lm].float().mean().item() if lm.any() else 0.0
+            ((eff_a_grpo * a_sdpo) < 0)[lm].float().mean().item() if lm.any() else 0.0
         )
         # Effective sign disagreement: tokens where final mixed advantage actually opposes non-zero A_GRPO.
-        nonzero_grpo = rm & (a_grpo != 0)
+        nonzero_grpo = rm & (eff_a_grpo != 0)
         self.all_metrics["mix/effective_sign_flip_frac"] = (
-            ((mixed * a_grpo) < 0)[nonzero_grpo].float().mean().item() if nonzero_grpo.any() else 0.0
+            ((mixed * eff_a_grpo) < 0)[nonzero_grpo].float().mean().item() if nonzero_grpo.any() else 0.0
         )
         # Active additive conflict: tokens where an active additive OPSD term ((1-lam) > 0) opposes A_GRPO.
         if sls_on:
-            sd_active = lm & ((1.0 - lam) > 0) & (a_grpo != 0)
+            sd_active = lm & ((1.0 - lam) > 0) & (eff_a_grpo != 0)
             self.all_metrics["mix/active_sign_disagree_frac"] = (
-                ((a_grpo * a_sdpo) < 0)[sd_active].float().mean().item() if sd_active.any() else 0.0
+                ((eff_a_grpo * eff_a_sdpo) < 0)[sd_active].float().mean().item() if sd_active.any() else 0.0
             )
         data.pop("mix_teacher_log_probs", None)
         return data
